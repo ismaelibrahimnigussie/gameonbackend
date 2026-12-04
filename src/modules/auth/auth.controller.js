@@ -1,7 +1,68 @@
 const AuthService = require('./auth.service');
+const UserService = require('../user/user.service');
+const AdminService = require('../admin/admin.service');
+const GameZoneService = require('../gamezone/gamezone.service');
 const { successResponse, errorResponse } = require('../../utils/response');
+const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 };
+const clearedCookieOptions = {
+  httpOnly: cookieOptions.httpOnly,
+  secure: cookieOptions.secure,
+  sameSite: cookieOptions.sameSite,
+  path: cookieOptions.path,
+};
+const sendLogin = (res, result, role, message) => {
+  res.cookie(`${role}_token`, result.token, cookieOptions);
+  const { token, ...safeResult } = result;
+  return successResponse(res, safeResult, message);
+};
 
 class AuthController {
+  static async getUserSession(req, res) {
+    try {
+      const profile = await UserService.getCurrentUser(req.user.userId);
+      return successResponse(res, profile, 'Session restored');
+    } catch (error) {
+      return errorResponse(res, error.message, 401);
+    }
+  }
+
+  static async getAdminSession(req, res) {
+    try {
+      const profile = await AdminService.getAdminById(req.admin.adminId);
+      return successResponse(res, profile, 'Session restored');
+    } catch (error) {
+      return errorResponse(res, error.message, 401);
+    }
+  }
+
+  static async getGameZoneSession(req, res) {
+    try {
+      const profile = await GameZoneService.getMyProfile(req.gameZone.zoneId, req.gameZone.accountId);
+      return successResponse(res, profile, 'Session restored');
+    } catch (error) {
+      return errorResponse(res, error.message, 401);
+    }
+  }
+
+  static logout(req, res) {
+    const cookieNames = {
+      user: 'user_token',
+      admin: 'admin_token',
+      gamezone: 'gamezone_token',
+    };
+    const cookieName = cookieNames[req.body.role];
+    if (req.cookies?.[cookieName]) {
+      res.clearCookie(cookieName, clearedCookieOptions);
+    } else {
+      res.cookie(cookieName, '', {
+        ...clearedCookieOptions,
+        expires: new Date(0),
+        maxAge: 0,
+      });
+    }
+    return successResponse(res, null, 'Signed out successfully');
+  }
+
   // ==========================================
   // USER CONTROLLERS
   // ==========================================
@@ -18,7 +79,7 @@ class AuthController {
     try {
       const { phone, password } = req.body;
       const result = await AuthService.loginUser(phone, password);
-      return successResponse(res, result, 'Login successful');
+      return sendLogin(res, result, 'user', 'Login successful');
     } catch (error) {
       return errorResponse(res, error.message, 401);
     }
@@ -40,7 +101,7 @@ class AuthController {
     try {
       const { phone, password } = req.body;
       const result = await AuthService.loginAdmin(phone, password);
-      return successResponse(res, result, 'Admin login successful');
+      return sendLogin(res, result, 'admin', 'Admin login successful');
     } catch (error) {
       return errorResponse(res, error.message, 401);
     }
@@ -60,9 +121,9 @@ class AuthController {
 
   static async loginGameZone(req, res) {
     try {
-      const { owner_phone, password } = req.body;
-      const result = await AuthService.loginGameZone(owner_phone, password);
-      return successResponse(res, result, 'Game zone login successful');
+      const phone = req.body.phone || req.body.owner_phone;
+      const result = await AuthService.loginGameZone(phone, req.body.password);
+      return sendLogin(res, result, 'gamezone', 'Game zone login successful');
     } catch (error) {
       return errorResponse(res, error.message, 401);
     }

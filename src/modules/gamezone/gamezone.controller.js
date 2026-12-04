@@ -1,5 +1,6 @@
 const GameZoneService = require('./gamezone.service');
 const { successResponse, errorResponse } = require('../../utils/response');
+const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 };
 
 class GameZoneController {
   static async getAllZones(req, res) {
@@ -50,7 +51,9 @@ class GameZoneController {
   static async login(req, res) {
     try {
       const result = await GameZoneService.login(req.body);
-      return successResponse(res, result, 'Login successful');
+      res.cookie('gamezone_token', result.token, cookieOptions);
+      const { token, ...safeResult } = result;
+      return successResponse(res, safeResult, 'Login successful');
     } catch (error) {
       return errorResponse(res, error.message, 401);
     }
@@ -58,10 +61,87 @@ class GameZoneController {
 
   static async getMyProfile(req, res) {
     try {
-      const zone = await GameZoneService.getZoneById(req.gameZone.zoneId);
+      const zone = await GameZoneService.getMyProfile(req.gameZone.zoneId, req.gameZone.accountId);
       return successResponse(res, zone, 'Profile fetched successfully');
     } catch (error) {
       return errorResponse(res, error.message, 404);
+    }
+  }
+
+  static async updateMyProfile(req, res) {
+    try {
+      const profile = await GameZoneService.updateMyProfile(
+        req.gameZone.zoneId,
+        req.gameZone.accountId,
+        req.body
+      );
+      return successResponse(res, profile, 'Profile updated successfully');
+    } catch (error) {
+      const duplicate = error.code === 'ER_DUP_ENTRY' || error.message.includes('already exists');
+      return errorResponse(res, error.message, duplicate ? 409 : 400);
+    }
+  }
+
+  static async getRoleAccounts(req, res) {
+    try {
+      const accounts = await GameZoneService.getRoleAccounts(req.gameZone.zoneId, req.gameZone.role);
+      return successResponse(res, accounts, 'Role accounts fetched successfully');
+    } catch (error) {
+      return errorResponse(res, error.message, 500);
+    }
+  }
+
+  static async createStaffAccount(req, res) {
+    try {
+      const account = await GameZoneService.createStaffAccount(req.gameZone.zoneId, req.body, req.gameZone.role);
+      return successResponse(res, account, 'Role account created successfully', 201);
+    } catch (error) {
+      const isDuplicate = error.code === 'ER_DUP_ENTRY' || error.message.includes('already exists');
+      return errorResponse(
+        res,
+        isDuplicate ? 'An account with this phone number already exists' : 'Unable to create staff account',
+        isDuplicate ? 409 : 500
+      );
+    }
+  }
+
+  static async updateRoleAccount(req, res) {
+    try {
+      const account = await GameZoneService.updateRoleAccount(
+        req.gameZone.zoneId,
+        req.params.accountId,
+        req.body,
+        req.gameZone.role
+      );
+      return successResponse(res, account, 'Role account updated successfully');
+    } catch (error) {
+      const notFound = error.message.includes('not found');
+      const forbidden = error.message.includes('permissions') || error.message.includes('cannot assign');
+      const duplicate = error.code === 'ER_DUP_ENTRY' || error.message.includes('already exists');
+      return errorResponse(
+        res,
+        duplicate ? 'An account with this phone number already exists' : error.message,
+        notFound ? 404 : forbidden ? 403 : duplicate ? 409 : 400
+      );
+    }
+  }
+
+  static async setStaffAccountActive(req, res) {
+    try {
+      const account = await GameZoneService.setStaffAccountActive(
+        req.gameZone.zoneId,
+        req.params.accountId,
+        req.body.is_active,
+        req.gameZone.role
+      );
+      return successResponse(res, account, 'Staff account status updated successfully');
+    } catch (error) {
+      const notFound = error.message.includes('not found');
+      return errorResponse(
+        res,
+        notFound ? error.message : 'Unable to update staff account status',
+        notFound ? 404 : 500
+      );
     }
   }
 
@@ -69,6 +149,24 @@ class GameZoneController {
     try {
       const zone = await GameZoneService.updateZone(req.params.id, req.body);
       return successResponse(res, zone, 'Game zone updated successfully');
+    } catch (error) {
+      return errorResponse(res, error.message, 400);
+    }
+  }
+
+  static async deleteZone(req, res) {
+    try {
+      const result = await GameZoneService.deleteZone(req.params.id);
+      return successResponse(res, result, 'Game zone deleted successfully');
+    } catch (error) {
+      return errorResponse(res, error.message, 400);
+    }
+  }
+
+  static async deleteZones(req, res) {
+    try {
+      const result = await GameZoneService.deleteZones(req.body.ids);
+      return successResponse(res, result, 'Game zones deleted successfully');
     } catch (error) {
       return errorResponse(res, error.message, 400);
     }

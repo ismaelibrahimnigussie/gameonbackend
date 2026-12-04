@@ -5,6 +5,7 @@ const PlayService = require('../src/modules/play/play.service');
 const PlayModel = require('../src/modules/play/play.model');
 const GameDetailModel = require('../src/modules/game-detail/game-detail.model');
 const PlayerModel = require('../src/modules/player/player.model');
+const StationModel = require('../src/modules/station/station.model');
 const CreditService = require('../src/modules/credit/credit.service');
 
 const original = {
@@ -23,7 +24,13 @@ const original = {
   getRequiredConfiguredCostAmount: CreditService.getRequiredConfiguredCostAmount
 };
 
-test('createSession resolves the requested player_count for random matches', async () => {
+const findNoMaterials = async () => [];
+StationModel.findMaterialsByStation = findNoMaterials;
+
+test('createSession resolves player count and persists the selected station material', async (t) => {
+  t.after(() => {
+    StationModel.findMaterialsByStation = findNoMaterials;
+  });
   GameDetailModel.getDetailWithAll = async () => ({
     detail_id: 9,
     zone_id: 3,
@@ -42,7 +49,14 @@ test('createSession resolves the requested player_count for random matches', asy
   PlayModel.getPlayerActiveSessions = async () => [];
   PlayModel.findActiveByStation = async () => [];
   PlayModel.findUnfinishedPlayerNamesByZone = async () => [];
-  PlayModel.create = async () => 99;
+  let createdSessionData = null;
+  StationModel.findMaterialsByStation = async (stationId) => [
+    { material_id: 45, station_id: stationId, status: 'Available', quantity: 1 }
+  ];
+  PlayModel.create = async (sessionData) => {
+    createdSessionData = sessionData;
+    return 99;
+  };
   PlayModel.addPlayersToSession = async () => {};
   PlayerModel.update = async () => {};
   PlayerModel.findById = async (id) => ({ player_id: id, nickname: `Player ${id}` });
@@ -56,6 +70,7 @@ test('createSession resolves the requested player_count for random matches', asy
   const session = await PlayService.createSession({
     detail_id: 9,
     station_id: 7,
+    material_id: 45,
     player_count: 3,
     assign_random_player: true
   }, 3);
@@ -63,6 +78,7 @@ test('createSession resolves the requested player_count for random matches', asy
   assert.equal(session.play_id, 99);
   assert.equal(Array.isArray(session.assigned_player_ids), true);
   assert.equal(session.assigned_player_ids.length, 3);
+  assert.deepEqual(createdSessionData, { detail_id: 9, mode: 'strict', material_id: 45 });
 });
 
 test('createSession reuses available random players and assigns them to the station', async () => {
@@ -332,6 +348,73 @@ test('getSessionById hydrates session players for display', async () => {
   const session = await PlayService.getSessionById(500);
 
   assert.deepEqual(session.players.map((player) => player.nickname), ['Player 11', 'Player 12']);
+});
+
+test('continueSession only advances a flexible round early after a player leaves in that round', async () => {
+  const previous = {
+    findById: PlayModel.findById,
+    findSessionPlayers: PlayModel.findSessionPlayers,
+    findRoundHistory: PlayModel.findRoundHistory,
+    continueSession: PlayModel.continueSession,
+    findDetailById: GameDetailModel.findById,
+    ensureNotAwaitingPayment: PlayService.ensureNotAwaitingPayment,
+    recordRoundResults: PlayService.recordRoundResults,
+    recordSessionTransition: PlayService.recordSessionTransition,
+    returnEnrichedSession: PlayService.returnEnrichedSession,
+    getRequiredConfiguredCostAmount: CreditService.getRequiredConfiguredCostAmount
+  };
+
+  try {
+    const session = {
+      play_id: 700,
+      detail_id: 30,
+      status: 'Playing',
+      mode: 'flexible',
+      zone_id: 12,
+      play_amount: 1,
+      elapsed_seconds: 0,
+      extra_time_count: 0
+    };
+    let roundHistory = [];
+    let continued = false;
+    PlayModel.findById = async () => session;
+    PlayModel.findSessionPlayers = async () => [
+      { session_player_id: 1, player_id: 11, joined_at: new Date().toISOString() }
+    ];
+    PlayModel.findRoundHistory = async () => roundHistory;
+    PlayModel.continueSession = async () => { continued = true; };
+    GameDetailModel.findById = async () => ({
+      duration_minutes: 30,
+      extra_time_minutes: 15
+    });
+    PlayService.ensureNotAwaitingPayment = async () => {};
+    PlayService.recordRoundResults = async () => {};
+    PlayService.recordSessionTransition = async () => {};
+    PlayService.returnEnrichedSession = async () => ({ play_id: 700, status: 'Playing' });
+    CreditService.getRequiredConfiguredCostAmount = async () => 0;
+
+    await assert.rejects(
+      () => PlayService.continueSession(700, 12, [], { allowEarlyFlexibleAdvance: true }),
+      /current round must finish/
+    );
+    assert.equal(continued, false);
+
+    roundHistory = [{ round_number: 1, event_type: 'player_left' }];
+    const result = await PlayService.continueSession(700, 12, [], { allowEarlyFlexibleAdvance: true });
+    assert.equal(result.play_id, 700);
+    assert.equal(continued, true);
+  } finally {
+    PlayModel.findById = previous.findById;
+    PlayModel.findSessionPlayers = previous.findSessionPlayers;
+    PlayModel.findRoundHistory = previous.findRoundHistory;
+    PlayModel.continueSession = previous.continueSession;
+    GameDetailModel.findById = previous.findDetailById;
+    PlayService.ensureNotAwaitingPayment = previous.ensureNotAwaitingPayment;
+    PlayService.recordRoundResults = previous.recordRoundResults;
+    PlayService.recordSessionTransition = previous.recordSessionTransition;
+    PlayService.returnEnrichedSession = previous.returnEnrichedSession;
+    CreditService.getRequiredConfiguredCostAmount = previous.getRequiredConfiguredCostAmount;
+  }
 });
 
 test.after(async () => {

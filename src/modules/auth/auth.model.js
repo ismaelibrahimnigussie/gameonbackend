@@ -75,9 +75,30 @@ class AuthModel {
   // ==========================================
   // GAME ZONE METHODS
   // ==========================================
+  static async findGameZoneRoleByPhone(phone) {
+    const [account] = await query('SELECT * FROM gamezone_roles WHERE phone = ? AND is_active = 1', [phone]);
+    return account;
+  }
+
+  static async findGameZoneRoleById(accountId) {
+    const [account] = await query('SELECT * FROM gamezone_roles WHERE account_id = ?', [accountId]);
+    return account;
+  }
+
   static async findGameZoneByPhone(phone) {
-    const [zone] = await query('SELECT * FROM game_zones WHERE owner_phone = ?', [phone]);
-    return zone;
+    const [roleAccount] = await query(
+      `SELECT gr.*, gz.zone_id, gz.zone_name, gz.address, gz.is_verified, gz.verified_by
+       FROM gamezone_roles gr
+       JOIN game_zones gz ON gz.zone_id = gr.zone_id
+       WHERE gr.phone = ? AND gr.is_active = 1`,
+      [phone]
+    );
+
+    if (roleAccount) {
+      return roleAccount;
+    }
+
+    return roleAccount;
   }
 
   static async findGameZoneById(id) {
@@ -86,18 +107,44 @@ class AuthModel {
   }
 
   static async createGameZone(zoneData) {
-    const { zone_name, address, owner_name, owner_phone, password } = zoneData;
+    const { zone_name, address, owner_name, owner_phone, phone, role, password } = zoneData;
+    const zonePhone = owner_phone || phone;
     const result = await query(
-      `INSERT INTO game_zones 
-       (zone_name, address, owner_name, owner_phone, password, verified_by, is_verified) 
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [zone_name, address, owner_name, owner_phone, password, null, 0]
+      `INSERT INTO game_zones (zone_name, address, verified_by, is_verified) VALUES (?, ?, ?, ?)`,
+      [zone_name, address, null, 0]
+    );
+
+    const zoneId = result.insertId;
+
+    if (zonePhone && password) {
+      const normalizedRole = String(role || 'owner').trim() || 'owner';
+      await query(
+        'INSERT INTO gamezone_roles (zone_id, `Name`, role, phone, password, is_active) VALUES (?, ?, ?, ?, ?, ?)',
+        [zoneId, String(owner_name || 'Owner').trim().slice(0, 20), normalizedRole, zonePhone, password, 1]
+      );
+    }
+
+    return zoneId;
+  }
+
+  static async createGameZoneRole({ zoneId, name, role, phone, password }) {
+    const normalizedRole = String(role || 'staff').trim() || 'staff';
+    const result = await query(
+      'INSERT INTO gamezone_roles (zone_id, `Name`, role, phone, password, is_active) VALUES (?, ?, ?, ?, ?, ?)',
+      [zoneId, name, normalizedRole, phone, password, 1]
     );
     return result.insertId;
   }
 
   static async updateGameZoneToken(zoneId, token) {
-    return query('UPDATE game_zones SET token = ? WHERE zone_id = ?', [token, zoneId]);
+    try {
+      return await query('UPDATE game_zones SET token = ? WHERE zone_id = ?', [token, zoneId]);
+    } catch (error) {
+      if (String(error?.message || '').includes("Unknown column 'token'")) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   static async verifyGameZone(zoneId, adminId) {

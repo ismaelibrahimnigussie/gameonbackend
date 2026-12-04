@@ -84,6 +84,42 @@ class StationController {
     }
   }
 
+  static async getStationMaterials(req, res) {
+    try {
+      const materials = await StationService.getStationMaterials(req.params.id, req.gameZone?.zoneId);
+      return successResponse(res, materials, 'Station materials fetched successfully');
+    } catch (error) {
+      return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 404);
+    }
+  }
+
+  static async createStationMaterial(req, res) {
+    try {
+      const material = await StationService.createStationMaterial(req.params.id, req.body, req.gameZone?.zoneId);
+      return successResponse(res, material, 'Station material created successfully', 201);
+    } catch (error) {
+      return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 400);
+    }
+  }
+
+  static async updateStationMaterial(req, res) {
+    try {
+      const material = await StationService.updateStationMaterial(req.params.materialId, req.body, req.gameZone?.zoneId);
+      return successResponse(res, material, 'Station material updated successfully');
+    } catch (error) {
+      return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 400);
+    }
+  }
+
+  static async deleteStationMaterial(req, res) {
+    try {
+      const result = await StationService.deleteStationMaterial(req.params.materialId, req.gameZone?.zoneId);
+      return successResponse(res, result, 'Station material deleted successfully');
+    } catch (error) {
+      return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 400);
+    }
+  }
+
   static async assignPlayerToStation(req, res) {
     try {
       const result = await StationService.assignPlayerToStation(req.params.id, req.body, req.gameZone?.zoneId);

@@ -128,6 +128,15 @@ class PlayController {
     }
   }
 
+  static async requestEndZoneSession(req, res) {
+    try {
+      const session = await PlayService.requestEndSession(req.params.id, req.gameZone?.zoneId);
+      return successResponse(res, session, 'Session is awaiting payment');
+    } catch (error) {
+      return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 400);
+    }
+  }
+
   static async endZoneSession(req, res) {
     try {
       const zoneId = req.gameZone?.zoneId;
@@ -295,7 +304,12 @@ class PlayController {
   static async continueZoneSession(req, res) {
     try {
       const zoneId = req.gameZone?.zoneId;
-      const session = await PlayService.continueSession(req.params.id, zoneId, req.body?.round_results || []);
+      const session = await PlayService.continueSession(
+        req.params.id,
+        zoneId,
+        req.body?.round_results || [],
+        { allowEarlyFlexibleAdvance: req.body?.allow_early_flexible_advance === true }
+      );
       return successResponse(res, session, 'Next round started successfully');
     } catch (error) {
       return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 400);
@@ -322,8 +336,8 @@ class PlayController {
 
   static async addPlayerToSession(req, res) {
     try {
-      const { player_id } = req.body;
-      const session = await PlayService.addPlayerToSession(req.params.id, player_id);
+      const { player_id, material_id } = req.body;
+      const session = await PlayService.addPlayerToSession(req.params.id, player_id, null, material_id);
       return successResponse(res, session, 'Player added to session successfully');
     } catch (error) {
       return errorResponse(res, error.message, 400);
@@ -332,8 +346,8 @@ class PlayController {
 
   static async addZonePlayerToSession(req, res) {
     try {
-      const { player_id } = req.body;
-      const session = await PlayService.addPlayerToSession(req.params.id, player_id, req.gameZone?.zoneId);
+      const { player_id, material_id } = req.body;
+      const session = await PlayService.addPlayerToSession(req.params.id, player_id, req.gameZone?.zoneId, material_id);
       return successResponse(res, session, 'Player added to session successfully');
     } catch (error) {
       return errorResponse(res, error.message, error.message === 'Access denied' ? 403 : 400);

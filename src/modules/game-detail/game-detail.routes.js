@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const GameDetailController = require('./game-detail.controller');
 const { validate } = require('../../middleware/validation');
-const { authenticateGameZone } = require('../auth/auth.middleware');
+const { authenticateGameZone, authorizeGameZone } = require('../auth/auth.middleware');
 const { checkZoneVerified } = require('../gamezone/gamezone.middleware');
 const { body, param } = require('express-validator');
 
@@ -37,8 +37,8 @@ router.get('/:id', validate(idParamValidation), GameDetailController.getDetailBy
 
 router.use(checkZoneVerified);
 
-router.post('/', validate(createDetailValidation), GameDetailController.createDetail);
-router.put('/:id', validate([...idParamValidation, ...updateDetailValidation]), GameDetailController.updateDetail);
-router.delete('/:id', validate(idParamValidation), GameDetailController.deleteDetail);
+router.post('/', authorizeGameZone('owner', 'manager', 'staff'), validate(createDetailValidation), GameDetailController.createDetail);
+router.put('/:id', authorizeGameZone('owner', 'manager', 'staff'), validate([...idParamValidation, ...updateDetailValidation]), GameDetailController.updateDetail);
+router.delete('/:id', authorizeGameZone('owner', 'manager', 'staff'), validate(idParamValidation), GameDetailController.deleteDetail);
 
 module.exports = router;

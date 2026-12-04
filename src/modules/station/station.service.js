@@ -2,6 +2,7 @@ const StationModel = require('./station.model');
 const GameModel = require('../game/game.model');
 const PlayerModel = require('../player/player.model');
 const PlayModel = require('../play/play.model');
+const { resolvePlayerMaterials } = require('./material-selection');
 const { transaction } = require('../../config/database');
 
 const normalizeStationStatus = (status) => {
@@ -238,6 +239,87 @@ class StationService {
     return StationModel.getStationDetails(id);
   }
 
+  static async assertStationAccess(stationId, requesterZoneId = null) {
+    const station = await StationModel.findById(stationId);
+    if (!station) throw new Error('Station not found');
+    if (requesterZoneId) {
+      const game = await GameModel.findById(station.game_id);
+      if (!game || Number(game.zone_id) !== Number(requesterZoneId)) {
+        throw new Error('Access denied');
+      }
+    }
+    return station;
+  }
+
+  static async getStationMaterials(stationId, requesterZoneId = null) {
+    await this.assertStationAccess(stationId, requesterZoneId);
+    return StationModel.findMaterialsByStation(stationId);
+  }
+
+  static async createStationMaterial(stationId, materialData, requesterZoneId = null) {
+    await this.assertStationAccess(stationId, requesterZoneId);
+    const materialName = String(materialData?.material_name || '').trim();
+    const quantity = Number(materialData?.quantity ?? 1);
+    const status = materialData?.status || 'Available';
+
+    if (!materialName || materialName.length > 100) {
+      throw new Error('Material name is required and must be 100 characters or fewer');
+    }
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      throw new Error('Quantity must be a non-negative integer');
+    }
+    if (!['Available', 'In Use', 'Damaged', 'Missing'].includes(status)) {
+      throw new Error('Invalid material status');
+    }
+
+    const materialId = await StationModel.createMaterial({
+      station_id: stationId,
+      material_name: materialName,
+      category: materialData.category ? String(materialData.category).trim() : null,
+      description: materialData.description ? String(materialData.description).trim() : null,
+      quantity,
+      status
+    });
+    return StationModel.findMaterialById(materialId);
+  }
+
+  static async updateStationMaterial(materialId, materialData, requesterZoneId = null) {
+    const material = await StationModel.findMaterialById(materialId);
+    if (!material) throw new Error('Material not found');
+    await this.assertStationAccess(material.station_id, requesterZoneId);
+
+    const updates = { ...materialData };
+    if (updates.material_name !== undefined) {
+      updates.material_name = String(updates.material_name).trim();
+      if (!updates.material_name || updates.material_name.length > 100) {
+        throw new Error('Material name is required and must be 100 characters or fewer');
+      }
+    }
+    if (updates.quantity !== undefined) {
+      updates.quantity = Number(updates.quantity);
+      if (!Number.isInteger(updates.quantity) || updates.quantity < 0) {
+        throw new Error('Quantity must be a non-negative integer');
+      }
+    }
+    if (updates.status !== undefined && !['Available', 'In Use', 'Damaged', 'Missing'].includes(updates.status)) {
+      throw new Error('Invalid material status');
+    }
+    for (const field of ['category', 'description']) {
+      if (updates[field] !== undefined) updates[field] = updates[field] ? String(updates[field]).trim() : null;
+    }
+
+    await StationModel.updateMaterial(materialId, updates);
+    return StationModel.findMaterialById(materialId);
+  }
+
+  static async deleteStationMaterial(materialId, requesterZoneId = null) {
+    const material = await StationModel.findMaterialById(materialId);
+    if (!material) throw new Error('Material not found');
+    await this.assertStationAccess(material.station_id, requesterZoneId);
+    await StationModel.deleteMaterial(materialId);
+    return { material_id: Number(materialId), message: 'Material deleted successfully' };
+  }
+
   static async getRequiredPlayerCount(station, detail = null, sessionData = {}) {
     const game = await GameModel.findById(station.game_id);
     const requestedCount = Number(sessionData.player_count || 0);
@@ -461,6 +543,7 @@ class StationService {
     if (!Number.isFinite(playerId) || playerId <= 0) {
       throw new Error('Player ID is required');
     }
+    const [materialId] = await resolvePlayerMaterials(id, [playerId], [transferData?.material_id]);
 
     const player = await StationModel.findPlayerById(playerId);
     if (!player) throw new Error('Player not found');
@@ -582,8 +665,8 @@ class StationService {
         pendingSessionId = sessionInsert.insertId;
 
         await connection.execute(
-          'INSERT INTO session_players (play_id, player_id) VALUES (?, ?)',
-          [pendingSessionId, playerId]
+          'INSERT INTO session_players (play_id, player_id, material_id) VALUES (?, ?, ?)',
+          [pendingSessionId, playerId, materialId]
         );
       }
 
@@ -682,6 +765,8 @@ class StationService {
       ];
     }
 
+    const playerMaterialIds = await resolvePlayerMaterials(id, finalPlayerIds, sessionData.player_material_ids);
+
     // 2. Create Play Session
     const playId = await StationModel.createPlaySession(
       targetDetail.detail_id, 
@@ -696,7 +781,8 @@ class StationService {
       for (const pid of finalPlayerIds) {
         const player = await StationModel.findPlayerById(pid);
         if (player) {
-          await StationModel.addPlayerToSession(playId, pid);
+          const playerIndex = finalPlayerIds.indexOf(pid);
+          await StationModel.addPlayerToSession(playId, pid, playerMaterialIds[playerIndex] ?? null);
           assignedPlayers.push({ player_id: player.player_id, nickname: player.nickname || null });
           
           // Auto-assign player to station if they aren't assigned yet

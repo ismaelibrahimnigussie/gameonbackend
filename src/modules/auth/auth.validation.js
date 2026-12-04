@@ -58,20 +58,30 @@ const registerGameZoneValidation = [
   body('address')
     .notEmpty().withMessage('Address is required'),
   body('owner_name')
-    .notEmpty().withMessage('Owner name is required')
-    .isLength({ min: 3, max: 100 }).withMessage('Owner name must be between 3 and 100 characters'),
+    .optional()
+    .isLength({ max: 20 }).withMessage('Owner name must be 20 characters or fewer'),
+  body('phone')
+    .optional({ checkFalsy: true })
+    .isLength({ min: 10, max: 15 }).withMessage('Phone number must be between 10 and 15 digits')
+    .matches(/^[0-9]+$/).withMessage('Phone number must contain only digits'),
   body('owner_phone')
-    .notEmpty().withMessage('Owner phone is required')
+    .optional({ checkFalsy: true })
     .isLength({ min: 10, max: 15 }).withMessage('Owner phone must be between 10 and 15 digits')
     .matches(/^[0-9]+$/).withMessage('Owner phone must contain only digits'),
   body('password')
     .notEmpty().withMessage('Password is required')
     .isLength({ min: 6 }).withMessage('Password must be at least 6 characters long')
-];
+].map((checker) => checker);
 
 const loginGameZoneValidation = [
+  body('phone')
+    .optional({ checkFalsy: true })
+    .isLength({ min: 10, max: 15 }).withMessage('Phone number must be between 10 and 15 digits')
+    .matches(/^[0-9]+$/).withMessage('Phone number must contain only digits'),
   body('owner_phone')
-    .notEmpty().withMessage('Owner phone is required'),
+    .optional({ checkFalsy: true })
+    .isLength({ min: 10, max: 15 }).withMessage('Owner phone must be between 10 and 15 digits')
+    .matches(/^[0-9]+$/).withMessage('Owner phone must contain only digits'),
   body('password')
     .notEmpty().withMessage('Password is required')
 ];

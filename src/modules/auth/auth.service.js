@@ -163,25 +163,39 @@ class AuthService {
   // ==========================================
   static async registerGameZone(zoneData) {
     try {
-      const existingZone = await AuthModel.findGameZoneByPhone(zoneData.owner_phone);
+      const phone = String(zoneData.phone || zoneData.owner_phone || '').trim();
+      const role = 'owner';
+
+      if (!phone) {
+        throw new Error('Phone number is required');
+      }
+
+      const existingZone = await AuthModel.findGameZoneByPhone(phone);
       if (existingZone) {
-        throw new Error('Game zone with this phone number already exists');
+        throw new Error('Game zone account with this phone number already exists');
       }
 
       const hashedPassword = await hashPassword(zoneData.password);
       const zoneId = await AuthModel.createGameZone({
-        ...zoneData,
+        zone_name: zoneData.zone_name,
+        address: zoneData.address,
+        owner_name: zoneData.owner_name || null,
+        owner_phone: phone,
+        phone,
+        role,
         password: hashedPassword
       });
 
-      const token = generateToken({ 
-        zoneId, 
-        phone: zoneData.owner_phone, 
-        role: 'game_zone' 
-      });
-      await AuthModel.updateGameZoneToken(zoneId, token);
-
       const zone = await AuthModel.findGameZoneById(zoneId);
+      const account = await AuthModel.findGameZoneRoleByPhone(phone);
+
+      const token = generateToken({
+        zoneId,
+        accountId: account?.account_id || zoneId,
+        phone,
+        role,
+        zoneName: zone.zone_name
+      });
 
       try {
         await CreditService.applyRegistrationBonus(zoneId, 1);
@@ -196,11 +210,13 @@ class AuthService {
           zone_id: zone.zone_id,
           zone_name: zone.zone_name,
           address: zone.address,
-          owner_name: zone.owner_name,
-          owner_phone: zone.owner_phone,
+          owner_name: zone.owner_name || null,
+          owner_phone: phone,
+          name: account?.Name || zoneData.owner_name || zone.zone_name,
+          account_id: account?.account_id || zoneId,
           is_verified: false,
           verified_by: null,
-          role: 'game_zone'
+          role
         }
       };
     } catch (error) {
@@ -208,26 +224,38 @@ class AuthService {
     }
   }
 
-  static async loginGameZone(owner_phone, password) {
+  static async loginGameZone(phone, password) {
     try {
-      const zone = await AuthModel.findGameZoneByPhone(owner_phone);
+      const loginPhone = String(phone || '').trim();
+      if (!loginPhone) {
+        throw new Error('Phone number is required');
+      }
+
+      const zoneAccount = await AuthModel.findGameZoneRoleByPhone(loginPhone);
+      const legacyZone = !zoneAccount ? await AuthModel.findGameZoneByPhone(loginPhone) : null;
+      const zone = zoneAccount ? await AuthModel.findGameZoneById(zoneAccount.zone_id) : legacyZone;
+
       if (!zone) {
         throw new Error('Game zone not found');
       }
 
-      const isValidPassword = await comparePassword(password, zone.password);
+      const storedPassword = zoneAccount ? zoneAccount.password : zone.password;
+      const isValidPassword = await comparePassword(password, storedPassword);
       if (!isValidPassword) {
         throw new Error('Invalid password');
       }
 
-      const token = generateToken({ 
-        zoneId: zone.zone_id, 
-        phone: zone.owner_phone, 
-        role: 'game_zone' 
+      const accountRole = zoneAccount ? String(zoneAccount.role || 'staff').trim() || 'staff' : 'game_zone';
+      const token = generateToken({
+        zoneId: zone.zone_id,
+        accountId: zoneAccount?.account_id || zone.zone_id,
+        phone: zoneAccount ? zoneAccount.phone : (zone.owner_phone || loginPhone),
+        role: accountRole,
+        zoneName: zone.zone_name
       });
+
       await AuthModel.updateGameZoneToken(zone.zone_id, token);
 
-      // Get fresh zone data including verification status
       const updatedZone = await AuthModel.findGameZoneById(zone.zone_id);
 
       return {
@@ -237,11 +265,13 @@ class AuthService {
           zone_id: updatedZone.zone_id,
           zone_name: updatedZone.zone_name,
           address: updatedZone.address,
-          owner_name: updatedZone.owner_name,
-          owner_phone: updatedZone.owner_phone,
+          owner_name: updatedZone.owner_name || null,
+          owner_phone: zoneAccount ? zoneAccount.phone : (updatedZone.owner_phone || loginPhone),
+          name: zoneAccount?.Name || updatedZone.owner_name || updatedZone.zone_name,
+          account_id: zoneAccount?.account_id || updatedZone.zone_id,
           is_verified: updatedZone.is_verified === 1 || updatedZone.is_verified === true,
           verified_by: updatedZone.verified_by || null,
-          role: 'game_zone'
+          role: accountRole
         }
       };
     } catch (error) {

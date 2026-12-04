@@ -2,11 +2,13 @@ const express = require('express');
 const router = express.Router();
 const AuthController = require('./auth.controller');
 const { validate } = require('../../middleware/validation');
+const { body } = require('express-validator');
 const { 
   authenticateAdmin, 
   authorizeAdmin, 
   authenticateGameZone,
-  authenticateAny
+  authenticateAny,
+  authenticateUser
 } = require('./auth.middleware');
 const {
   registerUserValidation,
@@ -34,6 +36,15 @@ router.post('/admin/login', validate(loginAdminValidation), AuthController.login
 // ==========================================
 router.post('/gamezone/register', validate(registerGameZoneValidation), AuthController.registerGameZone);
 router.post('/gamezone/login', validate(loginGameZoneValidation), AuthController.loginGameZone);
+
+router.get('/session/user', authenticateUser, AuthController.getUserSession);
+router.get('/session/admin', authenticateAdmin, AuthController.getAdminSession);
+router.get('/session/gamezone', authenticateGameZone, AuthController.getGameZoneSession);
+router.post(
+  '/logout',
+  validate([body('role').isIn(['user', 'admin', 'gamezone']).withMessage('A valid account role is required')]),
+  AuthController.logout
+);
 
 // ==========================================
 // GAME ZONE VERIFICATION (Admin only)

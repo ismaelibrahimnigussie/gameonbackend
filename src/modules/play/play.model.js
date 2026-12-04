@@ -32,6 +32,7 @@ class PlayModel {
         g.game_type,
         gs.station_name,
         gs.status as station_status,
+        m.material_name,
         gz.zone_name,
         gz.zone_id,
         sp_agg.player_ids,
@@ -41,6 +42,7 @@ class PlayModel {
       LEFT JOIN game_details gd ON ps.detail_id = gd.detail_id
       LEFT JOIN games g ON gd.game_id = g.game_id
       LEFT JOIN game_stations gs ON gd.station_id = gs.station_id
+      LEFT JOIN materials m ON ps.material_id = m.material_id
       LEFT JOIN game_zones gz ON g.zone_id = gz.zone_id
       LEFT JOIN (
         SELECT
@@ -99,20 +101,20 @@ class PlayModel {
   }
 
   static async create(sessionData) {
-    const { detail_id, mode = 'strict' } = sessionData;
+    const { detail_id, material_id = null, mode = 'strict' } = sessionData;
     const result = await query(
-      'INSERT INTO play_sessions (detail_id, mode, credits_used, play_amount, status, started_at, total_pause_seconds, paused_at) VALUES (?, ?, 0, 0, ?, NOW(), 0, NULL)',
-      [nullIfUndefined(detail_id), mode, 'Waiting']
+      'INSERT INTO play_sessions (detail_id, material_id, mode, credits_used, play_amount, status, started_at, total_pause_seconds, paused_at) VALUES (?, ?, ?, 0, 0, ?, NOW(), 0, NULL)',
+      [nullIfUndefined(detail_id), material_id, mode, 'Waiting']
     );
     return result.insertId;
   }
 
-  static async addPlayersToSession(playId, playerIds) {
+  static async addPlayersToSession(playId, playerIds, materialIds = []) {
     if (!playerIds || playerIds.length === 0) return;
-    for (const playerId of playerIds) {
+    for (const [index, playerId] of playerIds.entries()) {
       await query(
-        'INSERT INTO session_players (play_id, player_id, joined_at) VALUES (?, ?, NOW())',
-        [playId, playerId]
+        'INSERT INTO session_players (play_id, player_id, material_id, joined_at) VALUES (?, ?, ?, NOW())',
+        [playId, playerId, materialIds[index] ?? null]
       );
     }
   }
@@ -123,6 +125,8 @@ class PlayModel {
         sp.session_player_id,
         sp.play_id,
         sp.player_id,
+        sp.material_id,
+        m.material_name,
         COALESCE(sp.joined_at, ps.started_at) AS joined_at,
         sp.left_at,
         COALESCE(rp.nickname, u.username) AS nickname,
@@ -133,6 +137,7 @@ class PlayModel {
        FROM session_players sp
       JOIN play_sessions ps ON ps.play_id = sp.play_id
        JOIN players p ON p.player_id = sp.player_id
+      LEFT JOIN materials m ON m.material_id = sp.material_id
        LEFT JOIN random_players rp ON rp.random_player_id = p.random_player_id
        LEFT JOIN users u ON u.user_id = p.user_id
       WHERE sp.play_id = ?${includeLeft ? '' : ' AND sp.left_at IS NULL'}
@@ -273,6 +278,17 @@ class PlayModel {
       snapshot_before: row.snapshot_before ? JSON.parse(row.snapshot_before) : null,
       snapshot_after: row.snapshot_after ? JSON.parse(row.snapshot_after) : null
     }));
+  }
+
+  static async hasSessionEndRequest(playId) {
+    const rows = await query(
+      `SELECT history_id
+       FROM play_session_round_history
+       WHERE play_id = ? AND event_type = 'session_end_requested'
+       LIMIT 1`,
+      [playId]
+    );
+    return rows.length > 0;
   }
 
   static async findPlayerPlayedRounds(playId, sessionPlayerId) {

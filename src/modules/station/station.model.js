@@ -62,6 +62,51 @@ class StationModel {
     return query('DELETE FROM game_stations WHERE station_id = ?', [id]);
   }
 
+  static async findMaterialsByStation(stationId) {
+    return query(
+      'SELECT * FROM materials WHERE station_id = ? ORDER BY material_name, material_id',
+      [stationId]
+    );
+  }
+
+  static async findMaterialById(id) {
+    const [material] = await query('SELECT * FROM materials WHERE material_id = ?', [id]);
+    return material;
+  }
+
+  static async createMaterial(material) {
+    const result = await query(
+      'INSERT INTO materials (station_id, material_name, category, description, quantity, status) VALUES (?, ?, ?, ?, ?, ?)',
+      [material.station_id, material.material_name, material.category, material.description, material.quantity, material.status]
+    );
+    return result.insertId;
+  }
+
+  static async updateMaterial(id, material) {
+    const columns = {
+      material_name: 'material_name',
+      category: 'category',
+      description: 'description',
+      quantity: 'quantity',
+      status: 'status'
+    };
+    const updates = Object.entries(columns)
+      .filter(([field]) => material[field] !== undefined)
+      .map(([field, column]) => ({ column, value: material[field] }));
+
+    if (!updates.length) return;
+
+    const assignments = updates.map(({ column }) => `${column} = ?`).join(', ');
+    await query(
+      `UPDATE materials SET ${assignments} WHERE material_id = ?`,
+      [...updates.map(({ value }) => value), id]
+    );
+  }
+
+  static async deleteMaterial(id) {
+    return query('DELETE FROM materials WHERE material_id = ?', [id]);
+  }
+
   static async getStationDetails(id) {
     // 1. Get core station info
     const [details] = await query(`
@@ -146,16 +191,16 @@ class StationModel {
     return session;
   }
 
-  static async createPlaySession(detailId, creditsUsed, playAmount, status) {
+  static async createPlaySession(detailId, creditsUsed, playAmount, status, materialId = null) {
     const result = await query(
-      'INSERT INTO play_sessions (detail_id, credits_used, play_amount, status) VALUES (?, ?, ?, ?)',
-      [detailId, creditsUsed, playAmount, status]
+      'INSERT INTO play_sessions (detail_id, material_id, credits_used, play_amount, status) VALUES (?, ?, ?, ?, ?)',
+      [detailId, materialId, creditsUsed, playAmount, status]
     );
     return result.insertId;
   }
 
-  static async addPlayerToSession(playId, playerId) {
-    return query('INSERT INTO session_players (play_id, player_id) VALUES (?, ?)', [playId, playerId]);
+  static async addPlayerToSession(playId, playerId, materialId = null) {
+    return query('INSERT INTO session_players (play_id, player_id, material_id) VALUES (?, ?, ?)', [playId, playerId, materialId]);
   }
 
   static async findStationRequests(zoneId) {

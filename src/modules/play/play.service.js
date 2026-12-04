@@ -4,6 +4,7 @@ const GameModel = require('../game/game.model');
 const PlayerModel = require('../player/player.model');
 const CreditService = require('../credit/credit.service');
 const TransactionService = require('../transaction/transaction.service');
+const { resolvePlayerMaterials } = require('../station/material-selection');
 
 class PlayService {
   static normalizePlayMode(mode) {
@@ -387,6 +388,8 @@ class PlayService {
     return {
       ...normalized,
       session_payments: payments,
+      awaiting_payment: normalized.status === 'Paused'
+        && history.some((entry) => entry.event_type === 'session_end_requested'),
       round_history: history.map((entry) => ({
         ...entry,
         snapshot_before: this.safeParseJson(entry.snapshot_before),
@@ -492,6 +495,9 @@ class PlayService {
     const detail = await GameDetailModel.getDetailWithAll(sessionData.detail_id);
     if (!detail) throw new Error('Game detail not found');
     if (requesterZoneId && Number(detail.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    if (sessionData.station_id && Number(sessionData.station_id) !== Number(detail.station_id)) {
+      throw new Error('Selected station does not match the game detail');
+    }
 
     if (detail.station_id !== null && detail.station_id !== undefined) {
       const activeSession = await PlayModel.findActiveByStation(detail.station_id);
@@ -561,6 +567,12 @@ class PlayService {
       }
     }
 
+    const playerMaterialIds = await resolvePlayerMaterials(
+      detail.station_id,
+      playerIds,
+      sessionData.player_material_ids
+    );
+
     if (detail.station_id !== null && detail.station_id !== undefined) {
       for (const pid of playerIds) {
         const player = await PlayerModel.findById(pid);
@@ -578,7 +590,7 @@ class PlayService {
       throw new Error('Payment timing must be Before Game or After Game');
     }
     const playId = await PlayModel.create({ detail_id: detail.detail_id, mode });
-    if (playerIds.length > 0) await PlayModel.addPlayersToSession(playId, playerIds);
+    if (playerIds.length > 0) await PlayModel.addPlayersToSession(playId, playerIds, playerMaterialIds);
 
     if (paymentTiming === 'Before Game') {
       const plannedRounds = Number(sessionData.planned_rounds);
@@ -634,6 +646,7 @@ class PlayService {
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
 
     if (session.status === 'Paused') {
+      await this.ensureNotAwaitingPayment(session);
       const beforeSession = await PlayModel.findById(id);
       await PlayModel.resumeSession(id);
       const afterSession = await PlayModel.findById(id);
@@ -699,10 +712,11 @@ class PlayService {
     return PlayModel.addRoundResults(id, normalizedResults);
   }
 
-  static async continueSession(id, requesterZoneId = null, roundResults = []) {
+  static async continueSession(id, requesterZoneId = null, roundResults = [], options = {}) {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
 
     if (session.status !== 'Playing' && session.status !== 'Paused') {
       throw new Error('Session must be active or paused to continue to the next round');
@@ -731,6 +745,15 @@ class PlayService {
 
       if (playerElapsedTimes.length > 0) {
         roundHasFinished = playerElapsedTimes.every((elapsed) => elapsed >= mainDurationSeconds);
+      }
+
+      if (!roundHasFinished && sessionPlayers.length > 0 && options.allowEarlyFlexibleAdvance === true) {
+        const roundNumber = Math.max(Number(session.play_amount || 0), 1);
+        const roundHistory = await PlayModel.findRoundHistory(id);
+        roundHasFinished = roundHistory.some((entry) => (
+          Number(entry.round_number) === roundNumber
+          && entry.event_type === 'player_left'
+        ));
       }
     }
 
@@ -766,6 +789,7 @@ class PlayService {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
     const status = String(session.status || '').toLowerCase();
     if (!['waiting', 'playing', 'paused'].includes(status)) {
       throw new Error('Session must be waiting, active or paused to add extra time');
@@ -782,10 +806,11 @@ class PlayService {
     return this.returnEnrichedSession(id);
   }
 
-  static async addPlayerToSession(id, playerId, requesterZoneId = null) {
+  static async addPlayerToSession(id, playerId, requesterZoneId = null, materialId = null) {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
     const mode = this.normalizePlayMode(session.mode);
     const allowedStatuses = mode === 'flexible' ? ['Waiting', 'Playing'] : ['Waiting'];
     if (!allowedStatuses.includes(session.status)) {
@@ -824,7 +849,12 @@ class PlayService {
       throw new Error('Player is already in an active session');
     }
 
-    await PlayModel.addPlayersToSession(id, [resolvedPlayerId]);
+    const materialIds = await resolvePlayerMaterials(
+      sessionStationId,
+      [resolvedPlayerId],
+      [materialId]
+    );
+    await PlayModel.addPlayersToSession(id, [resolvedPlayerId], materialIds);
     if (mode === 'flexible' && session.status === 'Playing') {
       const currentPlayers = await PlayModel.findSessionPlayers(id);
       const addedPlayer = currentPlayers.find((entry) => Number(entry.player_id) === resolvedPlayerId);
@@ -846,6 +876,7 @@ class PlayService {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
 
     const alreadyPaused = session.status === 'Paused' || Boolean(session.paused_at);
     if (alreadyPaused) return this.returnEnrichedSession(id);
@@ -862,6 +893,7 @@ class PlayService {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
 
     const isPaused = session.status === 'Paused' || Boolean(session.paused_at);
     if (!isPaused && session.status !== 'Playing') {
@@ -875,6 +907,74 @@ class PlayService {
     return this.returnEnrichedSession(id);
   }
 
+  static async ensureNotAwaitingPayment(session) {
+    if (
+      session?.status === 'Paused'
+      && await PlayModel.hasSessionEndRequest(session.play_id)
+    ) {
+      throw new Error('Session is awaiting payment and cannot be changed');
+    }
+  }
+
+  static async requestEndSession(id, requesterZoneId = null) {
+    const session = await PlayModel.findById(id);
+    if (!session) throw new Error('Play session not found');
+    if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    if (!['Playing', 'Paused'].includes(session.status)) {
+      throw new Error('Only an active session can be ended');
+    }
+    if (session.status === 'Paused' && await PlayModel.hasSessionEndRequest(id)) {
+      return this.returnEnrichedSession(id);
+    }
+
+    const beforeSession = await PlayModel.findById(id);
+    if (session.status === 'Playing') {
+      await PlayModel.pauseSession(id);
+      const pausedSession = await PlayModel.findById(id);
+      await this.recordSessionTransition(id, 'paused', beforeSession, pausedSession);
+    }
+    const pausedSession = await PlayModel.findById(id);
+    await this.recordSessionTransition(id, 'session_end_requested', pausedSession, pausedSession);
+    return this.returnEnrichedSession(id);
+  }
+
+  static async hasUnpaidPlayerRounds(id, session) {
+    const [history, payments] = await Promise.all([
+      PlayModel.findRoundHistory(id),
+      PlayModel.findSessionPayments(id)
+    ]);
+    const paidPayments = payments.filter((payment) => payment.payment_status === 'Paid');
+    if (paidPayments.some((payment) => payment.round_number == null && payment.session_player_id == null)) {
+      return false;
+    }
+
+    const expectedRounds = new Set(
+      history
+        .filter((entry) => Number(entry.round_number) > 0 && entry.session_player_id != null)
+        .map((entry) => `${entry.session_player_id}:${entry.round_number}`)
+    );
+    if (expectedRounds.size === 0) {
+      const players = await PlayModel.findSessionPlayers(id, true);
+      const roundCount = Math.max(Number(session.play_amount || 0), 0);
+      for (const player of players) {
+        const playedRounds = this.normalizePlayMode(session.mode) === 'flexible'
+          ? await PlayModel.findPlayerPlayedRounds(id, player.session_player_id)
+          : Array.from({ length: roundCount }, (_, index) => index + 1);
+        for (const round of playedRounds) {
+          expectedRounds.add(`${player.session_player_id}:${round}`);
+        }
+      }
+      if (expectedRounds.size === 0) return roundCount > 0 && players.length === 0;
+    }
+
+    const paidRounds = new Set(
+      paidPayments
+        .filter((payment) => payment.session_player_id != null && payment.round_number != null)
+        .map((payment) => `${payment.session_player_id}:${payment.round_number}`)
+    );
+    return [...expectedRounds].some((round) => !paidRounds.has(round));
+  }
+
   static async endSession(id, winAmount = 0, requesterZoneId = null, payment = null) {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
@@ -886,7 +986,12 @@ class PlayService {
       const hasBeforeGamePayment = existingPayments.some((entry) =>
         entry.payment_status === 'Paid' && entry.payment_timing === 'Before Game'
       );
-      if (!hasBeforeGamePayment) {
+      const awaitingPayment = session.status === 'Paused' && await PlayModel.hasSessionEndRequest(id);
+      const hasUnpaidRounds = awaitingPayment ? await this.hasUnpaidPlayerRounds(id, session) : true;
+      if (awaitingPayment && hasUnpaidRounds) {
+        throw new Error('Pay all unpaid player-rounds before ending the session');
+      }
+      if (!awaitingPayment && !hasBeforeGamePayment) {
         const amount = Number(payment?.amount);
         const method = String(payment?.payment_method || '');
         if (!Number.isFinite(amount) || amount <= 0) throw new Error('Payment amount is required');
@@ -989,6 +1094,7 @@ class PlayService {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
     if (this.normalizePlayMode(session.mode) !== 'flexible') {
       throw new Error('Players can only leave flexible sessions');
     }
@@ -1027,6 +1133,7 @@ class PlayService {
     const session = await PlayModel.findById(id);
     if (!session) throw new Error('Play session not found');
     if (requesterZoneId && Number(session.zone_id) !== Number(requesterZoneId)) throw new Error('Access denied');
+    await this.ensureNotAwaitingPayment(session);
     if (session.status === 'Finished' || session.status === 'Cancelled') throw new Error('Session already finished');
     if (session.status === 'Paused') await PlayModel.finalizePause(id);
     const beforeSession = await PlayModel.findById(id);

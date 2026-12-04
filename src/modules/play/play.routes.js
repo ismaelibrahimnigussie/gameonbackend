@@ -8,6 +8,8 @@ const { body, param } = require('express-validator');
 const createSessionValidation = [
   body('detail_id').notEmpty().withMessage('Game detail ID is required').isNumeric(),
   body('station_id').optional().isNumeric(),
+  body('player_material_ids').optional().isArray(),
+  body('player_material_ids.*').optional({ nullable: true }).isNumeric(),
   body('player_id').optional().isNumeric(),
   body('player_ids').optional().isArray(),
   body('player_ids.*').optional().isNumeric(),
@@ -26,7 +28,8 @@ const endSessionValidation = [
 ];
 
 const addPlayerValidation = [
-  body('player_id').notEmpty().withMessage('Player ID is required').isNumeric()
+  body('player_id').notEmpty().withMessage('Player ID is required').isNumeric(),
+  body('material_id').optional({ nullable: true }).isNumeric()
 ];
 
 const idParamValidation = [param('id').notEmpty().withMessage('Session ID is required').isNumeric()];

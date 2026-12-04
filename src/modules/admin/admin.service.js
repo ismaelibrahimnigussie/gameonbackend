@@ -35,7 +35,12 @@ class AdminService {
       throw new Error('Admin not found');
     }
 
-    await AdminModel.update(id, adminData);
+    const updatedAdminData = { ...adminData };
+    if (updatedAdminData.password) {
+      updatedAdminData.password = await hashPassword(updatedAdminData.password);
+    }
+
+    await AdminModel.update(id, updatedAdminData);
     return await AdminModel.findById(id);
   }
 

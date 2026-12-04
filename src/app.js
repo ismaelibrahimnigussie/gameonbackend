@@ -21,16 +21,18 @@ const creditRoutes = require('./modules/credit/credit.routes');
 const transactionRoutes = require('./modules/transaction/transaction.routes');
 const playRoutes = require('./modules/play/play.routes');
 const systemCostRoutes = require('./modules/system-cost/system-cost.routes');
-
+const errorHandler = require('./middleware/errorHandler.js');
+const helmetMiddleware = require('./middleware/helmetMiddleware.js');
 const app = express();
 
 // Middleware
+app.use(helmetMiddleware);
 app.use(cors({
   origin: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
-  credentials: false
+  credentials: true
 }));
 app.disable('x-powered-by');
 app.use((req, res, next) => {
@@ -41,6 +43,13 @@ app.use((req, res, next) => {
 });
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use((req, _res, next) => {
+  req.cookies = Object.fromEntries(String(req.headers.cookie || '').split(';').map((part) => {
+    const index = part.indexOf('=');
+    return index < 0 ? ['', ''] : [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1).trim())];
+  }).filter(([key]) => key));
+  next();
+});
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 // Initialize database before accepting requests.
@@ -73,12 +82,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // Error handling middleware
-app.use((err, req, res, next) => {
-  res.status(err.status || 500).json({
-    success: false,
-    message: err.status && err.status < 500 ? err.message : 'Internal Server Error'
-  });
-});
+app.use(errorHandler);
 
 // 404 handler
 app.use((req, res) => {
